@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # worktrunk の pre-remove フックから呼ばれ、削除される worktree の ignore ファイル（.env など）を退避する。
-# 依存ライブラリ・キャッシュ・ビルド成果物は除外する。
+# 依存ライブラリ・キャッシュ・ビルド成果物と、primary worktree の同じパスにあるものと同一のファイルは除外する。
 #
 # 使い方: backup-ignored.sh <primary_worktree_path> <branch>
 #   cwd は削除される worktree のルートであること（pre-remove フックの実行ディレクトリ）
@@ -56,9 +56,26 @@ is_excluded() {
   return 1
 }
 
+# primary worktree の同じパスに同一内容のファイル（シンボリックリンクはリンク先）があるか。
+# 中身は秘匿情報であり得るため、出力しない cmp -s で比較する。
+is_same_as_primary() {
+  local f=$1 p="$primary_worktree_path/$1"
+  if [ -L "$f" ]; then
+    [ -L "$p" ] && [ "$(readlink "$f")" = "$(readlink "$p")" ]
+  else
+    [ -f "$p" ] && [ ! -L "$p" ] && cmp -s "$f" "$p"
+  fi
+}
+
 files=()
+skipped=()
 add_file() {
-  is_excluded "$1" || files+=("$1")
+  is_excluded "$1" && return
+  if is_same_as_primary "$1"; then
+    skipped+=("$1")
+  else
+    files+=("$1")
+  fi
 }
 
 while IFS= read -r -d '' entry; do
@@ -72,6 +89,11 @@ while IFS= read -r -d '' entry; do
     add_file "$entry"
   fi
 done < <(git ls-files -z --ignored --exclude-standard --others --directory --no-empty-directory)
+
+if [ ${#skipped[@]} -gt 0 ]; then
+  echo "backup-ignored: primary worktree と同一のため ${#skipped[@]} 件を退避対象から除外しました:"
+  printf '  %s\n' "${skipped[@]}"
+fi
 
 if [ ${#files[@]} -eq 0 ]; then
   exit 0
